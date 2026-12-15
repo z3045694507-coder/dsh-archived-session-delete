@@ -36,8 +36,10 @@ assert.equal(definition.id, 'dsh-archived-session-delete')
 assert.equal(typeof definition.meta, 'function')
 const meta = definition.meta()
 const css = meta.stylesheets['dsh-archived-session-delete/client.css'].text()
-for (const cls of ['dshSd_deleteAction', 'dshSd_deleteStatus', 'dshSd_error', 'dshSd_scope']) assert.match(css, new RegExp(cls))
+for (const cls of ['dshSd_deleteAction', 'dshSd_deleteStatus', 'dshSd_error', 'dshSd_scope', 'dshSd_rowIconButton', 'dshSd_rowDelete']) assert.match(css, new RegExp(cls))
 assert.match(css, /--dsw-alias-state-error-primary/)
+assert.match(css, /--dsw-alias-state-error-secondary/)
+assert.match(css, /--dsw-alias-interactive-bg-hover/)
 console.log('PASS bundle registers with Module Loader and ships token-styled CSS')
 
 // Minimal hook-capable React stand-in. Each mounted instance keeps its own
@@ -70,9 +72,11 @@ function resetInstance(key) { instances.delete(key) }
 const MenuItemButton = Symbol('MenuItemButton')
 const Modal = Symbol('Modal')
 const Button = Symbol('Button')
+const Tooltip = Symbol('Tooltip')
+const IconTrashOutlineRegular = Symbol('IconTrashOutlineRegular')
 const exports = definition.factory((name) => {
   if (name === 'react') return fakeReact
-  if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return { MenuItemButton, Modal, Button }
+  if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return { MenuItemButton, Modal, Button, Tooltip, IconTrashOutlineRegular }
   throw new Error(`unexpected require: ${name}`)
 })
 assert.equal(exports.name, 'archived-session-delete-ui')
@@ -91,15 +95,17 @@ const ctx = {
   locale: { register(ns, dicts) { dictionaries[ns] = dicts; return () => {} } },
   get(name) { if (name === 'workspaces') return { list }; return undefined },
   slots: {
-    inject(name, fn) { fn(); assert.ok(name === 'sidebar.workspaces.session.menu.item' || name === 'shell.overlay', name); return () => {} },
+    inject(name, fn) { fn(); assert.ok(name === 'sidebar.workspaces.session.menu.item' || name === 'shell.overlay' || name === 'sidebar.workspaces.session.row.action', name); return () => {} },
     register(options, component) { registrations[options.name] = { options, component }; return () => {} },
   },
 }
 exports.apply(ctx)
 assert.ok(dictionaries.dshSessionDelete?.zh && dictionaries.dshSessionDelete?.en, 'locale dictionaries registered')
 const menuRegistration = registrations['sidebar.workspaces.session.menu.item']
+const rowRegistration = registrations['sidebar.workspaces.session.row.action']
 const overlayRegistration = registrations['shell.overlay']
-assert.ok(menuRegistration && overlayRegistration, 'menu + overlay entries registered')
+assert.ok(menuRegistration && rowRegistration && overlayRegistration, 'menu + row action + overlay entries registered')
+assert.equal(rowRegistration.component.name, 'DeleteArchivedRowButton')
 assert.equal(overlayRegistration.component.name, 'DeleteConfirmDialog')
 const injected = menuRegistration.options.inject()
 const t = (key, vars) => dictionaries.dshSessionDelete.zh[key].replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k] ?? ''))
@@ -130,6 +136,37 @@ assert.equal(item.props.danger, true)
 assert.equal(item.props.separatorBefore, true)
 assert.deepEqual(item.children, ['删除已归档会话…'])
 assert.equal(fetches.length, 0)
+
+// Archived rows also get a hover trash icon button using the stock glyph,
+// official Tooltip and theme error color; ordinary rows get nothing.
+const rowProps = { sessionId: SESSION_ID, displayTitle: '一个测试会话', subscribe: injected.subscribe, getSnapshot: injected.getSnapshot, t }
+archivedIds = []
+assert.equal(renderInstance('row', rowRegistration.component, rowProps), null)
+archivedIds = [SESSION_ID]
+const rowAction = renderInstance('row', rowRegistration.component, rowProps)
+assert.equal(rowAction.type, Tooltip)
+assert.equal(rowAction.props.label, '删除已归档会话')
+assert.equal(rowAction.props.side, 'bottom')
+assert.equal(rowAction.props.align, 'end')
+assert.equal(rowAction.props.delayMs, 500)
+assert.equal(rowAction.props.portal, true)
+const rowButton = rowAction.children[0]
+assert.equal(rowButton.type, 'button')
+assert.equal(rowButton.props.type, 'button')
+assert.equal(rowButton.props.className, 'dshSd_rowIconButton dshSd_rowDelete')
+assert.equal(rowButton.props['aria-label'], '删除已归档会话')
+assert.equal(rowButton.children[0].type, IconTrashOutlineRegular)
+assert.equal(rowButton.children[0].props.size, 14)
+rowButton.props.onClick()
+assert.equal(fetches.length, 0, 'trash button only raises the confirmation request')
+const dialogFromRow = renderInstance('dialog', overlayRegistration.component, overlayProps)
+assert.equal(typeof dialogFromRow.type, 'function')
+assert.equal(dialogFromRow.props.request.sessionId, SESSION_ID)
+const modalFromRow = renderInstance('form', dialogFromRow.type, dialogFromRow.props)
+modalFromRow.props.footer.children[0].props.onClick()
+assert.equal(renderInstance('dialog', overlayRegistration.component, overlayProps), null)
+resetInstance('form')
+console.log('PASS archived rows render red stock trash icon button; click opens the same official confirmation')
 
 // Selecting the item closes the menu and raises a frame-wide confirmation
 // request; it must NOT use the browser-native confirm or send any request yet.

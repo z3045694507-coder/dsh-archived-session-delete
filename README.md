@@ -1,12 +1,13 @@
 # dsh-archived-session-delete
 
-给 DeepSeek Harness（DSH）的已归档会话补上真正的删除：在归档会话行的 `…` 菜单里点「删除已归档会话…」，弹出与 DSH 官方归档确认同款的 Modal，确认后永久删除日志、归档记录和缓存，**不刷新页面、不转圈，会话行即时消失**。
+给 DeepSeek Harness（DSH）的已归档会话补上真正的删除：把鼠标移到归档会话行上会出现一个**红色垃圾桶图标按钮**，也可以从 `…` 菜单点「删除已归档会话…」。点击后弹出与 DSH 官方归档确认同款的 Modal，确认后永久删除日志、归档记录和缓存，**不刷新页面、不转圈，会话行即时消失**。
 
 > 当前针对 **DSH Desktop `0.3.0-rc.2`（Windows）** 编写并实测。它包含对 DSH 宿主库的补丁，不是纯前端插件；DSH 升级后可能需要按新版代码重新适配。
 
 ## 功能
 
-- **只对已归档会话出现**：普通会话的 `…` 菜单不会多出这一项；后端仍会独立校验「在归档名单中、已空闲、请求者为 DSH 所有者」。
+- **原装红色垃圾桶**：归档会话行悬停操作区新增红色垃圾桶按钮，复用 DSH 官方 `IconTrashOutlineRegular`（14px）、`Tooltip`（底部延迟提示）与行内图标按钮的 24×24 / `--dsw-radius-xs` 尺寸规范；图标使用主题错误色 `--dsw-alias-state-error-primary`，悬停为 `--dsw-alias-state-error-secondary` 加官方交互背景，按下用 `--dsw-alias-interactive-bg-active`。
+- **只对已归档会话出现**：普通会话既不显示红色垃圾桶，`…` 菜单也不会多出删除项；后端仍会独立校验「在归档名单中、已空闲、请求者为 DSH 所有者」。
 - **官方风格确认框**：复用 DSH 自己的 `Modal`、`Button` 原语与主题 token（`--dsw-alias-state-error-primary` 等），挂在 `shell.overlay` 上，不随菜单卸载；支持取消、右上角关闭、Esc、点遮罩，删除进行中不会误关。
 - **说明清楚**：标题、会话名、不可恢复提示，以及将被删除的三类内容（消息日志、归档/工作区记录、界面缓存）。
 - **安全销毁活跃 Agent**：归档后仍驻留内存的空闲 Agent 会先走 `AgentHandle.dispose()`，刷盘并关闭写句柄后再删文件；运行中的会话拒绝删除。
@@ -26,7 +27,7 @@
 | [yhPrime/dsh-session-delete](https://github.com/yhPrime/dsh-session-delete) | MIT | 会话行「⋯」菜单删除，日志与缓存移到操作系统回收站；另有工作空间归档功能。 |
 | [xwhking/dsh-session-trash](https://github.com/xwhking/dsh-session-trash) | MIT | 删除进插件自带回收站，默认保留 3 天，可恢复、彻底删除或清空，带回收站面板。 |
 
-本项目的定位不同：**最小化的「归档会话」原地删除 + 官方风格确认框 + 正确的宿主生命周期清理 + 无刷新更新**。它没有回收站、批量删除、级联删除或 Agent 工具；如果你需要这些能力，上面几个成熟项目可能更合适。
+本项目的定位不同：**最小化的「归档会话」原地删除 + 原装红色垃圾桶快捷按钮 + 官方风格确认框 + 正确的宿主生命周期清理 + 无刷新更新**。它没有回收站、批量删除、级联删除或 Agent 工具；如果你需要这些能力，上面几个成熟项目可能更合适。
 
 本仓库代码为独立实现，未复制上述项目的代码。
 
@@ -75,7 +76,7 @@ Copy-Item lib -Destination $target -Recurse -Force
 ## 使用
 
 1. 侧栏「视图选项」切到「全部对话（显示已归档）」或「已归档」。
-2. 在已归档会话行的 `…` 菜单里点红色危险项 **删除已归档会话…**。
+2. 在已归档会话行上直接点悬停出现的**红色垃圾桶**，或从 `…` 菜单点红色危险项 **删除已归档会话…**；两者打开同一个确认弹窗。
 3. 在官方风格弹窗里核对会话名、说明与删除范围，点 **永久删除**。
 4. 按钮短暂禁用并显示「正在删除…」；成功后弹窗关闭，会话行即时从侧栏消失，页面不刷新。失败时错误内联显示，可重试或取消。
 
@@ -127,7 +128,7 @@ node tools/verify-client.mjs
 ```
 
 - `tools/verify.mjs`：导入真实已打补丁的宿主库和插件 Host 半侧，用内存假服务与临时目录验证：归档/置顶/工作区归属清理；缓存 `forget` 清定时器并删行；路由仅 owner；非归档 409；仍有 activity 409；成功删除后临时会话目录消失而父目录保留、三项服务均被调用、发出 `api-session/removed`；重复删除 409 且无重复副作用；错误方法与 Content-Type 被拒。
-- `tools/verify-client.mjs`：在 `node:vm` 中加载真实客户端 bundle，用最小 hook 版假 React、假 `Modal`/`Button`/`MenuItemButton` 验证：普通会话不渲染菜单项、归档会话渲染红色危险项；点击只抬起 `shell.overlay` 请求；弹窗结构、三行删除范围、禁用态与「正在删除…」、内联 `role=alert` 错误；取消不发请求；确认后 POST 正确 URL/body、成功后关闭弹窗且 `location.reload()` 调用次数为 0。
+- `tools/verify-client.mjs`：在 `node:vm` 中加载真实客户端 bundle，用最小 hook 版假 React、假 `Modal`/`Button`/`MenuItemButton`/`Tooltip`/`IconTrashOutlineRegular` 验证：普通会话不渲染菜单项也不渲染垃圾桶；归档会话渲染红色危险项，并在行操作槽渲染 `Tooltip` + 24×24 红色垃圾桶按钮（官方垃圾桶图标 14px、`aria-label`、底部提示），点击垃圾桶只抬起同一个确认请求；弹窗结构、三行删除范围、禁用态与「正在删除…」、内联 `role=alert` 错误；取消不发请求；确认后 POST 正确 URL/body、成功后关闭弹窗且 `location.reload()` 调用次数为 0。
 
 两套验证都不会触碰真实 DSH 用户数据。
 

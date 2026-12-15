@@ -1,6 +1,6 @@
 {
   "name": "dsh-archived-session-delete",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Delete archived DSH sessions together with their persisted logs, workspace records, and projection cache.",
   "license": "MIT",
   "author": "z3045694507-coder",
