@@ -7,7 +7,7 @@
 ## 功能
 
 - **原装红色垃圾桶**：归档会话行悬停操作区新增红色垃圾桶按钮，复用 DSH 官方 `IconTrashOutlineRegular`（14px）、`Tooltip`（底部延迟提示）与行内图标按钮的 24×24 / `--dsw-radius-xs` 尺寸规范；图标使用主题错误色 `--dsw-alias-state-error-primary`，悬停为 `--dsw-alias-state-error-secondary` 加官方交互背景，按下用 `--dsw-alias-interactive-bg-active`。
-- **菜单里的原装「永久删除」**：所有未运行会话的 `…` 菜单都有一行 `danger` 样式菜单项，左侧是官方 `IconTrashOutlineRegular` 14px 红色垃圾桶图标，右侧文字「永久删除」；已归档和未归档会话都能用，不必先归档。
+- **菜单里的原装「永久删除」**：通过官方 `ctx.contextMenus.register` 注册为结构化 `session` 动作，`order: 650`、`afterContent: true`、`danger: true`，图标通过 `contextMenu.icon` 槽注册官方 `IconTrashOutlineRegular`。它排在官方「归档」（`order: 600`、`afterContent: true`）之后且不另加分隔线，所以菜单里是**归档在上、永久删除在下**。已归档和未归档的空闲会话都能用，不必先归档。
 - **只对未运行会话出现**：客户端订阅会话列表，`running` 为 true 的会话不显示菜单项，已归档行也不显示悬停垃圾桶；后端仍会独立校验「会话存在、已空闲、请求者为 DSH 所有者」——未知会话返回 404，仍有 activity 或 live Agent 处于 running 返回 409。
 - **官方风格确认框**：复用 DSH 自己的 `Modal`、`Button` 原语与主题 token（`--dsw-alias-state-error-primary` 等），挂在 `shell.overlay` 上，不随菜单卸载；支持取消、右上角关闭、Esc、点遮罩，删除进行中不会误关。
 - **说明清楚**：标题、会话名、不可恢复提示，以及将被删除的三类内容（消息日志、归档/工作区记录、界面缓存）。
@@ -128,7 +128,7 @@ node tools/verify-client.mjs
 ```
 
 - `tools/verify.mjs`：导入真实已打补丁的宿主库和插件 Host 半侧，用内存假服务与临时目录验证：归档/置顶/工作区归属清理；缓存 `forget` 清定时器并删行；路由仅 owner；未知会话 404；仍有 activity 409；live Agent running 409；已归档空闲会话与非归档空闲会话都能成功删除，临时会话目录消失而父目录保留、三项服务均被调用、发出 `api-session/removed`；重复删除 404 且无重复副作用；错误方法与 Content-Type 被拒。
-- `tools/verify-client.mjs`：在 `node:vm` 中加载真实客户端 bundle，用最小 hook 版假 React、假 `Modal`/`Button`/`MenuItemButton`/`Tooltip`/`IconTrashOutlineRegular` 验证：运行中的会话不渲染菜单项也不渲染垃圾桶；未归档与已归档的空闲会话都渲染 `danger` 菜单项（官方垃圾桶图标 14px、文字「永久删除」）；已归档行在行操作槽渲染 `Tooltip` + 24×24 红色垃圾桶按钮（`aria-label`「永久删除」、底部提示），点击垃圾桶只抬起同一个确认请求；弹窗标题/说明、三行删除范围、禁用态与「正在删除…」、内联 `role=alert` 错误；取消不发请求；确认后 POST 正确 URL/body、成功后关闭弹窗且 `location.reload()` 调用次数为 0。
+- `tools/verify-client.mjs`：在 `node:vm` 中加载真实客户端 bundle，用最小 hook 版假 React、假 `Modal`/`Button`/`Tooltip`/`IconTrashOutlineRegular` 与假 `contextMenus` 服务验证：结构化贡献 `target: 'session'`、`order: 650`（大于归档的 600）、`afterContent: true`、无独立 `separatorBefore`；`contextMenu.icon` 槽注册官方垃圾桶图标；运行中的会话 resolve 为空；未归档与已归档的空闲会话都返回 `danger` 动作（文字「永久删除」）；已归档行在行操作槽渲染 `Tooltip` + 24×24 红色垃圾桶按钮（`aria-label`「永久删除」、底部提示），点击垃圾桶只抬起同一个确认请求；弹窗标题/说明、三行删除范围、禁用态与「正在删除…」、内联 `role=alert` 错误；取消不发请求；确认后 POST 正确 URL/body、成功后关闭弹窗且 `location.reload()` 调用次数为 0。
 
 两套验证都不会触碰真实 DSH 用户数据。
 

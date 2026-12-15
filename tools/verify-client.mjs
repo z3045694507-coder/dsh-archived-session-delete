@@ -80,7 +80,7 @@ const exports = definition.factory((name) => {
   throw new Error(`unexpected require: ${name}`)
 })
 assert.equal(exports.name, 'archived-session-delete-ui')
-assert.deepEqual([...exports.inject], ['slots', 'locale', 'workspaces', 'sessions'])
+assert.deepEqual([...exports.inject], ['slots', 'locale', 'workspaces', 'sessions', 'contextMenus'])
 assert.equal(typeof exports.apply, 'function')
 
 let archivedIds = [SESSION_ID]
@@ -95,68 +95,80 @@ const sessionList = {
 }
 const dictionaries = {}
 const registrations = {}
+const menuContributions = new Map()
 const ctx = {
   effect(fn) { return fn() },
-  locale: { register(ns, dicts) { dictionaries[ns] = dicts; return () => {} } },
+  locale: {
+    register(ns, dicts) { dictionaries[ns] = dicts; return () => {} },
+    bind(ns) { return (key) => dictionaries[ns].zh[key] },
+  },
+  contextMenus: {
+    register(contribution) { menuContributions.set(contribution.id, contribution); return () => menuContributions.delete(contribution.id) },
+  },
   get(name) {
     if (name === 'workspaces') return { list }
     if (name === 'sessions') return { list: sessionList }
     return undefined
   },
   slots: {
-    inject(name, fn) { fn(); assert.ok(name === 'sidebar.workspaces.session.menu.item' || name === 'shell.overlay' || name === 'sidebar.workspaces.session.row.action', name); return () => {} },
+    inject(name, fn) { fn(); assert.ok(name === 'contextMenu.icon' || name === 'shell.overlay' || name === 'sidebar.workspaces.session.row.action', name); return () => {} },
     register(options, component) { registrations[options.name] = { options, component }; return () => {} },
   },
 }
 exports.apply(ctx)
 assert.ok(dictionaries.dshSessionDelete?.zh && dictionaries.dshSessionDelete?.en, 'locale dictionaries registered')
-const menuRegistration = registrations['sidebar.workspaces.session.menu.item']
+const iconRegistration = registrations['contextMenu.icon']
 const rowRegistration = registrations['sidebar.workspaces.session.row.action']
 const overlayRegistration = registrations['shell.overlay']
-assert.ok(menuRegistration && rowRegistration && overlayRegistration, 'menu + row action + overlay entries registered')
+assert.ok(iconRegistration && rowRegistration && overlayRegistration, 'menu icon + row action + overlay entries registered')
+assert.equal(iconRegistration.options.key, 'dshSessionDelete.trash')
+assert.equal(iconRegistration.component, IconTrashOutlineRegular)
 assert.equal(rowRegistration.component.name, 'DeleteArchivedRowButton')
 assert.equal(overlayRegistration.component.name, 'DeleteConfirmDialog')
-const injected = menuRegistration.options.inject()
+const injected = rowRegistration.options.inject()
 const t = (key, vars) => dictionaries.dshSessionDelete.zh[key].replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k] ?? ''))
 
-let closed = false
-const baseProps = {
-  sessionId: SESSION_ID,
-  displayTitle: '一个测试会话',
-  useMenuOpenState: () => [true, (open) => { if (!open) closed = true }],
-  subscribe: injected.subscribe,
-  getSnapshot: injected.getSnapshot,
-  subscribeSessions: injected.subscribeSessions,
-  getSessionsSnapshot: injected.getSessionsSnapshot,
-  t,
-}
 const overlayProps = { t }
+const menuContribution = menuContributions.get('session.dsh-permanent-delete')
+assert.ok(menuContribution, 'structured context-menu contribution registered')
+assert.equal(menuContribution.target, 'session')
+assert.equal(menuContribution.order, 650)
+assert.ok(menuContribution.order > 600, 'permanent delete sorts after built-in Archive (order 600)')
+const menuTarget = { sessionId: SESSION_ID, displayTitle: '一个测试会话' }
+const observedSources = menuContribution.observe(menuTarget)
+assert.equal(observedSources.length, 2)
+assert.equal(observedSources[0], sessionList)
+assert.equal(observedSources[1], ctx.locale)
+const menuSignal = new AbortController().signal
 
 // Nothing is pending initially: the overlay renders null.
 assert.equal(renderInstance('dialog', overlayRegistration.component, overlayProps), null)
 
 // Running sessions do not offer permanent deletion.
 runningIds.add(SESSION_ID)
-assert.equal(renderInstance('menu', menuRegistration.component, { ...baseProps }), null)
+assert.equal((await menuContribution.resolve(menuTarget, menuSignal)).length, 0)
 runningIds.delete(SESSION_ID)
 
-// Every idle session — archived or not — gets the official danger row with
-// the stock red trash glyph and the label “永久删除”.
+// Every idle session — archived or not — resolves to an afterContent danger
+// action ordered after Archive, with the stock trash glyph and no extra
+// separator, so the menu footer reads: Archive above, permanent Delete below.
 archivedIds = []
-const ordinaryItem = renderInstance('menu', menuRegistration.component, { ...baseProps })
-assert.equal(ordinaryItem.type, MenuItemButton)
-assert.equal(ordinaryItem.props.danger, true)
-assert.equal(ordinaryItem.props.icon.type, IconTrashOutlineRegular)
-assert.equal(ordinaryItem.props.icon.props.size, 14)
-assert.deepEqual(ordinaryItem.children, ['永久删除'])
+const ordinaryActions = await menuContribution.resolve(menuTarget, menuSignal)
+assert.equal(ordinaryActions.length, 1)
+const ordinaryAction = ordinaryActions[0]
+assert.equal(ordinaryAction.id, 'permanent-delete')
+assert.equal(ordinaryAction.label, '永久删除')
+assert.equal(ordinaryAction.icon.key, 'dshSessionDelete.trash')
+assert.equal(ordinaryAction.danger, true)
+assert.equal(ordinaryAction.afterContent, true)
+assert.equal(ordinaryAction.separatorBefore, undefined, 'no separator between Archive and permanent Delete')
+assert.equal(typeof ordinaryAction.run, 'function')
 archivedIds = [SESSION_ID]
-const item = renderInstance('menu', menuRegistration.component, { ...baseProps })
-assert.equal(item.type, MenuItemButton)
-assert.equal(item.props.danger, true)
-assert.equal(item.props.separatorBefore, true)
-assert.equal(item.props.icon.type, IconTrashOutlineRegular)
-assert.equal(item.props.icon.props.size, 14)
-assert.deepEqual(item.children, ['永久删除'])
+const archivedActions = await menuContribution.resolve(menuTarget, menuSignal)
+assert.equal(archivedActions.length, 1)
+assert.equal(archivedActions[0].label, '永久删除')
+assert.equal(archivedActions[0].afterContent, true)
+assert.equal(archivedActions[0].danger, true)
 assert.equal(fetches.length, 0)
 
 // Archived rows also get a hover trash icon button using the stock glyph,
@@ -201,10 +213,9 @@ assert.equal(renderInstance('dialog', overlayRegistration.component, overlayProp
 resetInstance('form')
 console.log('PASS archived rows render red stock trash icon button; click opens the same official confirmation')
 
-// Selecting the item closes the menu and raises a frame-wide confirmation
-// request; it must NOT use the browser-native confirm or send any request yet.
-item.props.onSelect()
-assert.equal(closed, true)
+// Running the structured action raises the same frame-wide confirmation
+// request; it must NOT send any request yet.
+archivedActions[0].run()
 assert.equal(fetches.length, 0)
 const dialogElement = renderInstance('dialog', overlayRegistration.component, overlayProps)
 assert.equal(typeof dialogElement.type, 'function')
@@ -253,8 +264,7 @@ resetInstance('form')
 
 // Reopen, confirm: while the POST is in flight the dialog stays open, both
 // buttons are disabled, and the pending status is visible.
-const item2 = renderInstance('menu', menuRegistration.component, { ...baseProps })
-item2.props.onSelect()
+archivedActions[0].run()
 let dialog2 = renderInstance('dialog', overlayRegistration.component, overlayProps)
 modal = renderInstance('form', dialog2.type, dialog2.props)
 confirmButton.props.onClick
@@ -280,8 +290,7 @@ console.log('PASS confirm disables buttons, shows “正在删除…”, POSTs t
 // Failure keeps the dialog open, restores buttons, and shows the Host error
 // inline as an alert instead of a native alert box.
 resetInstance('form')
-const item3 = renderInstance('menu', menuRegistration.component, { ...baseProps })
-item3.props.onSelect()
+archivedActions[0].run()
 let dialog3 = renderInstance('dialog', overlayRegistration.component, overlayProps)
 const originalFetch = sandbox.fetch
 sandbox.fetch = async () => ({ ok: false, status: 503, async text() { return JSON.stringify({ ok: false, error: '删除后端尚未加载：请重启 DSH。' }) } })
