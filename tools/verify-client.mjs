@@ -80,20 +80,29 @@ const exports = definition.factory((name) => {
   throw new Error(`unexpected require: ${name}`)
 })
 assert.equal(exports.name, 'archived-session-delete-ui')
-assert.deepEqual([...exports.inject], ['slots', 'locale', 'workspaces'])
+assert.deepEqual([...exports.inject], ['slots', 'locale', 'workspaces', 'sessions'])
 assert.equal(typeof exports.apply, 'function')
 
 let archivedIds = [SESSION_ID]
+const runningIds = new Set()
 const list = {
   subscribe() { return () => {} },
   getSnapshot() { return { archivedSessionIds: archivedIds } },
+}
+const sessionList = {
+  subscribe() { return () => {} },
+  getSnapshot() { return { byId: { [SESSION_ID]: { running: runningIds.has(SESSION_ID) } } } },
 }
 const dictionaries = {}
 const registrations = {}
 const ctx = {
   effect(fn) { return fn() },
   locale: { register(ns, dicts) { dictionaries[ns] = dicts; return () => {} } },
-  get(name) { if (name === 'workspaces') return { list }; return undefined },
+  get(name) {
+    if (name === 'workspaces') return { list }
+    if (name === 'sessions') return { list: sessionList }
+    return undefined
+  },
   slots: {
     inject(name, fn) { fn(); assert.ok(name === 'sidebar.workspaces.session.menu.item' || name === 'shell.overlay' || name === 'sidebar.workspaces.session.row.action', name); return () => {} },
     register(options, component) { registrations[options.name] = { options, component }; return () => {} },
@@ -117,6 +126,8 @@ const baseProps = {
   useMenuOpenState: () => [true, (open) => { if (!open) closed = true }],
   subscribe: injected.subscribe,
   getSnapshot: injected.getSnapshot,
+  subscribeSessions: injected.subscribeSessions,
+  getSessionsSnapshot: injected.getSessionsSnapshot,
   t,
 }
 const overlayProps = { t }
@@ -124,28 +135,50 @@ const overlayProps = { t }
 // Nothing is pending initially: the overlay renders null.
 assert.equal(renderInstance('dialog', overlayRegistration.component, overlayProps), null)
 
-// Ordinary (non-archived) sessions render nothing.
-archivedIds = []
+// Running sessions do not offer permanent deletion.
+runningIds.add(SESSION_ID)
 assert.equal(renderInstance('menu', menuRegistration.component, { ...baseProps }), null)
-archivedIds = [SESSION_ID]
+runningIds.delete(SESSION_ID)
 
-// Archived rows render a danger-styled menu item with the localized label.
+// Every idle session — archived or not — gets the official danger row with
+// the stock red trash glyph and the label “永久删除”.
+archivedIds = []
+const ordinaryItem = renderInstance('menu', menuRegistration.component, { ...baseProps })
+assert.equal(ordinaryItem.type, MenuItemButton)
+assert.equal(ordinaryItem.props.danger, true)
+assert.equal(ordinaryItem.props.icon.type, IconTrashOutlineRegular)
+assert.equal(ordinaryItem.props.icon.props.size, 14)
+assert.deepEqual(ordinaryItem.children, ['永久删除'])
+archivedIds = [SESSION_ID]
 const item = renderInstance('menu', menuRegistration.component, { ...baseProps })
 assert.equal(item.type, MenuItemButton)
 assert.equal(item.props.danger, true)
 assert.equal(item.props.separatorBefore, true)
-assert.deepEqual(item.children, ['删除已归档会话…'])
+assert.equal(item.props.icon.type, IconTrashOutlineRegular)
+assert.equal(item.props.icon.props.size, 14)
+assert.deepEqual(item.children, ['永久删除'])
 assert.equal(fetches.length, 0)
 
 // Archived rows also get a hover trash icon button using the stock glyph,
 // official Tooltip and theme error color; ordinary rows get nothing.
-const rowProps = { sessionId: SESSION_ID, displayTitle: '一个测试会话', subscribe: injected.subscribe, getSnapshot: injected.getSnapshot, t }
+const rowProps = {
+  sessionId: SESSION_ID,
+  displayTitle: '一个测试会话',
+  subscribe: injected.subscribe,
+  getSnapshot: injected.getSnapshot,
+  subscribeSessions: injected.subscribeSessions,
+  getSessionsSnapshot: injected.getSessionsSnapshot,
+  t,
+}
 archivedIds = []
 assert.equal(renderInstance('row', rowRegistration.component, rowProps), null)
 archivedIds = [SESSION_ID]
+runningIds.add(SESSION_ID)
+assert.equal(renderInstance('row', rowRegistration.component, rowProps), null)
+runningIds.delete(SESSION_ID)
 const rowAction = renderInstance('row', rowRegistration.component, rowProps)
 assert.equal(rowAction.type, Tooltip)
-assert.equal(rowAction.props.label, '删除已归档会话')
+assert.equal(rowAction.props.label, '永久删除')
 assert.equal(rowAction.props.side, 'bottom')
 assert.equal(rowAction.props.align, 'end')
 assert.equal(rowAction.props.delayMs, 500)
@@ -154,7 +187,7 @@ const rowButton = rowAction.children[0]
 assert.equal(rowButton.type, 'button')
 assert.equal(rowButton.props.type, 'button')
 assert.equal(rowButton.props.className, 'dshSd_rowIconButton dshSd_rowDelete')
-assert.equal(rowButton.props['aria-label'], '删除已归档会话')
+assert.equal(rowButton.props['aria-label'], '永久删除')
 assert.equal(rowButton.children[0].type, IconTrashOutlineRegular)
 assert.equal(rowButton.children[0].props.size, 14)
 rowButton.props.onClick()
@@ -184,9 +217,9 @@ assert.equal(dialogElement.props.request.displayTitle, '一个测试会话')
 let modal = renderInstance('form', dialogElement.type, dialogElement.props)
 assert.equal(modal.type, Modal)
 assert.equal(modal.props.open, true)
-assert.equal(modal.props.title, '删除已归档会话？')
+assert.equal(modal.props.title, '永久删除此会话？')
 assert.equal(modal.props.closeLabel, '关闭')
-assert.equal(modal.props.description, '“一个测试会话”将从归档中永久删除，且无法恢复。')
+assert.equal(modal.props.description, '“一个测试会话”将被永久删除，且无法恢复。')
 assert.equal(typeof modal.props.onClose, 'function')
 const footer = modal.props.footer
 assert.equal(footer.type, fakeReact.Fragment)
@@ -206,7 +239,7 @@ assert.equal(scope.type, 'ul')
 assert.equal(scope.props.className, 'dshSd_scope')
 assert.equal(scope.children.length, 3)
 assert.deepEqual(scope.children.map(li => li.children[0]), [
-  '会话的全部消息记录与本地日志', '归档记录与工作区中的会话位置', '会话标题等界面缓存',
+  '会话的全部消息记录与本地日志', '工作区归属与归档记录', '会话标题等界面缓存',
 ])
 assert.equal(modal.children[1], null, 'no pending status at rest')
 assert.equal(modal.children[2], null, 'no error at rest')

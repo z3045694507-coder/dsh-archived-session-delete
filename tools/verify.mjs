@@ -100,15 +100,21 @@ const plugin = await import(PLUGIN)
 // ---------------------------------------------------------------------------
 const temp = mkdtempSync(join(tmpdir(), 'dsh-archived-session-delete-test-'))
 const sessionDir = join(temp, 'sessions', '--E-DSH--', SESSION_ID)
+const otherDir = join(temp, 'sessions', '--E-DSH--', OTHER_ID)
 mkdirSync(sessionDir, { recursive: true })
+mkdirSync(otherDir, { recursive: true })
 const logPath = join(sessionDir, 'session.v4.jsonl.zstd')
+const otherLogPath = join(otherDir, 'session.v4.jsonl.zstd')
 writeFileSync(logPath, 'test-artifact')
+writeFileSync(otherLogPath, 'test-artifact')
 
 const routes = new Map()
 const calls = { disposed: [], forgot: [], cacheForgot: [] }
 const emitted = []
 const state = { archivedSessionIds: [SESSION_ID] }
 let activity = []
+const liveAgents = new Map()
+const UNKNOWN_ID = 'session-ffffffff-ffff-ffff-ffff-ffffffffffff'
 const ctx = {
   effect(fn) { fn() },
   webServer: { register(route) { routes.set(route.path, route); return () => {} } },
@@ -119,12 +125,19 @@ const ctx = {
       state.archivedSessionIds = state.archivedSessionIds.filter(value => value !== id)
     },
   },
-  sessionPersistence: { async stat(id) { return id === SESSION_ID ? { location: { path: logPath } } : undefined } },
+  sessionPersistence: {
+    async stat(id) {
+      if (id === SESSION_ID && existsSync(logPath)) return { location: { path: logPath } }
+      if (id === OTHER_ID && existsSync(otherLogPath)) return { location: { path: otherLogPath } }
+      return undefined
+    },
+  },
   sessionController: { async disposeAgentForDeletion(id) { calls.disposed.push(id); return true } },
   get(name) {
     if (name === 'sessionProjectionCache') {
       return { async forget(id) { calls.cacheForgot.push(id); return true } }
     }
+    if (name === 'agents') return { get(id) { return liveAgents.get(id) } }
     return undefined
   },
   async waterfall() { return activity },
@@ -176,12 +189,12 @@ const statusRoute = routes.get('/dsh-archived-session-delete/status')
 }
 {
   const res = response()
-  await deleteRoute.handler(request('POST', '/dsh-archived-session-delete/delete', { sessionId: OTHER_ID }), res, owner)
-  assert.equal(res.status, 409)
+  await deleteRoute.handler(request('POST', '/dsh-archived-session-delete/delete', { sessionId: UNKNOWN_ID }), res, owner)
+  assert.equal(res.status, 404)
   assert.equal(existsSync(logPath), true)
   assert.equal(calls.disposed.length, 0)
   assert.equal(emitted.length, 0)
-  console.log('PASS non-archived session rejected: ' + res.json.error)
+  console.log('PASS unknown session rejected: ' + res.json.error)
 }
 {
   activity = [{ kind: 'turn' }]
@@ -191,8 +204,19 @@ const statusRoute = routes.get('/dsh-archived-session-delete/status')
   assert.equal(existsSync(logPath), true)
   assert.equal(calls.disposed.length, 0)
   assert.equal(emitted.length, 0)
-  console.log('PASS busy archived session rejected: ' + res.json.error)
+  console.log('PASS busy session rejected: ' + res.json.error)
   activity = []
+}
+{
+  liveAgents.set(OTHER_ID, { status: 'running' })
+  const res = response()
+  await deleteRoute.handler(request('POST', '/dsh-archived-session-delete/delete', { sessionId: OTHER_ID }), res, owner)
+  assert.equal(res.status, 409)
+  assert.equal(existsSync(otherLogPath), true)
+  assert.equal(calls.disposed.length, 0)
+  assert.equal(emitted.length, 0)
+  console.log('PASS live running session rejected: ' + res.json.error)
+  liveAgents.delete(OTHER_ID)
 }
 {
   const res = response()
@@ -213,11 +237,25 @@ const statusRoute = routes.get('/dsh-archived-session-delete/status')
 }
 {
   const res = response()
+  await deleteRoute.handler(request('POST', '/dsh-archived-session-delete/delete', { sessionId: OTHER_ID }), res, owner)
+  assert.equal(res.status, 200, JSON.stringify(res.json))
+  assert.equal(res.json.ok, true)
+  assert.equal(res.json.removedArtifacts, true)
+  assert.deepEqual(calls.disposed, [SESSION_ID, OTHER_ID])
+  assert.deepEqual(calls.forgot, [SESSION_ID, OTHER_ID])
+  assert.deepEqual(calls.cacheForgot, [SESSION_ID, OTHER_ID])
+  assert.deepEqual(emitted, [['api-session/removed', SESSION_ID], ['api-session/removed', OTHER_ID]])
+  assert.equal(existsSync(otherDir), false)
+  assert.deepEqual(state.archivedSessionIds, [])
+  console.log('PASS unarchived idle session deleted without requiring archive first')
+}
+{
+  const res = response()
   await deleteRoute.handler(request('POST', '/dsh-archived-session-delete/delete', { sessionId: SESSION_ID }), res, owner)
-  assert.equal(res.status, 409)
-  assert.equal(calls.disposed.length, 1)
-  assert.equal(emitted.length, 1)
-  console.log('PASS second delete rejected without repeating side effects')
+  assert.equal(res.status, 404)
+  assert.equal(calls.disposed.length, 2)
+  assert.equal(emitted.length, 2)
+  console.log('PASS second delete is unknown/404 without repeating side effects')
 }
 {
   const res = response()
