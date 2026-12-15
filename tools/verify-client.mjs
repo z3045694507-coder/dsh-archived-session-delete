@@ -1,0 +1,234 @@
+// Exercises the browser half without Electron: evaluates the real Module
+// Loader bundle with a minimal hook-capable fake React, fake primitives, and a
+// fake Cordis context. Verifies the official-primitives confirmation modal.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const code = readFileSync(resolve(here, '..', 'lib', 'client.js'), 'utf8')
+const SESSION_ID = 'session-2f744f84-f8b9-473f-b56f-266a489fa34c'
+
+let definition = null
+const reloads = []
+const fetches = []
+const window = {
+  location: { href: 'http://127.0.0.1:64629/', reload() { reloads.push(Date.now()) } },
+  __ModuleLoader__: { load(def) { definition = def } },
+}
+const sandbox = {
+  window,
+  document: undefined,
+  URL,
+  fetch: async (url, init) => {
+    fetches.push({ url, init })
+    return { ok: true, status: 200, async text() { return JSON.stringify({ ok: true }) } }
+  },
+  console,
+  setTimeout,
+  clearTimeout,
+}
+vm.runInNewContext(code, sandbox, { filename: 'dsh-archived-session-delete/lib/client.js' })
+assert.ok(definition, 'bundle registered with the Module Loader')
+assert.equal(definition.id, 'dsh-archived-session-delete')
+assert.equal(typeof definition.meta, 'function')
+const meta = definition.meta()
+const css = meta.stylesheets['dsh-archived-session-delete/client.css'].text()
+for (const cls of ['dshSd_deleteAction', 'dshSd_deleteStatus', 'dshSd_error', 'dshSd_scope']) assert.match(css, new RegExp(cls))
+assert.match(css, /--dsw-alias-state-error-primary/)
+console.log('PASS bundle registers with Module Loader and ships token-styled CSS')
+
+// Minimal hook-capable React stand-in. Each mounted instance keeps its own
+// hook slots; tests explicitly re-render an instance after invoking callbacks.
+const instances = new Map()
+let currentInstance = null
+const fakeReact = {
+  Fragment: Symbol('Fragment'),
+  createElement(type, props, ...children) {
+    return { type, props: props ?? {}, children: children.flat(Infinity) }
+  },
+  useSyncExternalStore(subscribe, getSnapshot) { return getSnapshot() },
+  useState(initial) {
+    const inst = currentInstance
+    const index = inst.cursor++
+    if (!(index in inst.values)) inst.values[index] = typeof initial === 'function' ? initial() : initial
+    return [inst.values[index], (value) => { inst.values[index] = typeof value === 'function' ? value(inst.values[index]) : value }]
+  },
+  useCallback(fn) { return fn },
+}
+function renderInstance(key, component, props) {
+  let inst = instances.get(key)
+  if (inst === undefined) { inst = { values: [], cursor: 0 }; instances.set(key, inst) }
+  inst.cursor = 0
+  currentInstance = inst
+  return component(props)
+}
+function resetInstance(key) { instances.delete(key) }
+
+const MenuItemButton = Symbol('MenuItemButton')
+const Modal = Symbol('Modal')
+const Button = Symbol('Button')
+const exports = definition.factory((name) => {
+  if (name === 'react') return fakeReact
+  if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return { MenuItemButton, Modal, Button }
+  throw new Error(`unexpected require: ${name}`)
+})
+assert.equal(exports.name, 'archived-session-delete-ui')
+assert.deepEqual([...exports.inject], ['slots', 'locale', 'workspaces'])
+assert.equal(typeof exports.apply, 'function')
+
+let archivedIds = [SESSION_ID]
+const list = {
+  subscribe() { return () => {} },
+  getSnapshot() { return { archivedSessionIds: archivedIds } },
+}
+const dictionaries = {}
+const registrations = {}
+const ctx = {
+  effect(fn) { return fn() },
+  locale: { register(ns, dicts) { dictionaries[ns] = dicts; return () => {} } },
+  get(name) { if (name === 'workspaces') return { list }; return undefined },
+  slots: {
+    inject(name, fn) { fn(); assert.ok(name === 'sidebar.workspaces.session.menu.item' || name === 'shell.overlay', name); return () => {} },
+    register(options, component) { registrations[options.name] = { options, component }; return () => {} },
+  },
+}
+exports.apply(ctx)
+assert.ok(dictionaries.dshSessionDelete?.zh && dictionaries.dshSessionDelete?.en, 'locale dictionaries registered')
+const menuRegistration = registrations['sidebar.workspaces.session.menu.item']
+const overlayRegistration = registrations['shell.overlay']
+assert.ok(menuRegistration && overlayRegistration, 'menu + overlay entries registered')
+assert.equal(overlayRegistration.component.name, 'DeleteConfirmDialog')
+const injected = menuRegistration.options.inject()
+const t = (key, vars) => dictionaries.dshSessionDelete.zh[key].replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k] ?? ''))
+
+let closed = false
+const baseProps = {
+  sessionId: SESSION_ID,
+  displayTitle: '一个测试会话',
+  useMenuOpenState: () => [true, (open) => { if (!open) closed = true }],
+  subscribe: injected.subscribe,
+  getSnapshot: injected.getSnapshot,
+  t,
+}
+const overlayProps = { t }
+
+// Nothing is pending initially: the overlay renders null.
+assert.equal(renderInstance('dialog', overlayRegistration.component, overlayProps), null)
+
+// Ordinary (non-archived) sessions render nothing.
+archivedIds = []
+assert.equal(renderInstance('menu', menuRegistration.component, { ...baseProps }), null)
+archivedIds = [SESSION_ID]
+
+// Archived rows render a danger-styled menu item with the localized label.
+const item = renderInstance('menu', menuRegistration.component, { ...baseProps })
+assert.equal(item.type, MenuItemButton)
+assert.equal(item.props.danger, true)
+assert.equal(item.props.separatorBefore, true)
+assert.deepEqual(item.children, ['删除已归档会话…'])
+assert.equal(fetches.length, 0)
+
+// Selecting the item closes the menu and raises a frame-wide confirmation
+// request; it must NOT use the browser-native confirm or send any request yet.
+item.props.onSelect()
+assert.equal(closed, true)
+assert.equal(fetches.length, 0)
+const dialogElement = renderInstance('dialog', overlayRegistration.component, overlayProps)
+assert.equal(typeof dialogElement.type, 'function')
+assert.equal(dialogElement.type.name, 'DeleteConfirmForm')
+assert.equal(dialogElement.props.request.sessionId, SESSION_ID)
+assert.equal(dialogElement.props.request.displayTitle, '一个测试会话')
+
+// The form is the official Modal with title, description, warning list, and
+// outline buttons; the destructive action uses the red error color class.
+let modal = renderInstance('form', dialogElement.type, dialogElement.props)
+assert.equal(modal.type, Modal)
+assert.equal(modal.props.open, true)
+assert.equal(modal.props.title, '删除已归档会话？')
+assert.equal(modal.props.closeLabel, '关闭')
+assert.equal(modal.props.description, '“一个测试会话”将从归档中永久删除，且无法恢复。')
+assert.equal(typeof modal.props.onClose, 'function')
+const footer = modal.props.footer
+assert.equal(footer.type, fakeReact.Fragment)
+const [cancelButton, confirmButton] = footer.children
+assert.equal(cancelButton.type, Button)
+assert.equal(cancelButton.props.variant, 'outline')
+assert.equal(cancelButton.props.disabled, false)
+assert.equal(cancelButton.props['data-modal-autofocus'], '')
+assert.deepEqual(cancelButton.children, ['取消'])
+assert.equal(confirmButton.type, Button)
+assert.equal(confirmButton.props.variant, 'outline')
+assert.equal(confirmButton.props.className, 'dshSd_deleteAction')
+assert.equal(confirmButton.props.disabled, false)
+assert.deepEqual(confirmButton.children, ['永久删除'])
+const scope = modal.children[0]
+assert.equal(scope.type, 'ul')
+assert.equal(scope.props.className, 'dshSd_scope')
+assert.equal(scope.children.length, 3)
+assert.deepEqual(scope.children.map(li => li.children[0]), [
+  '会话的全部消息记录与本地日志', '归档记录与工作区中的会话位置', '会话标题等界面缓存',
+])
+assert.equal(modal.children[1], null, 'no pending status at rest')
+assert.equal(modal.children[2], null, 'no error at rest')
+console.log('PASS menu raises official Modal confirmation (title, description, scope list, outline buttons, red destructive action)')
+
+// Cancel closes the dialog without sending a request.
+cancelButton.props.onClick()
+assert.equal(renderInstance('dialog', overlayRegistration.component, overlayProps), null)
+assert.equal(fetches.length, 0)
+resetInstance('form')
+
+// Reopen, confirm: while the POST is in flight the dialog stays open, both
+// buttons are disabled, and the pending status is visible.
+const item2 = renderInstance('menu', menuRegistration.component, { ...baseProps })
+item2.props.onSelect()
+let dialog2 = renderInstance('dialog', overlayRegistration.component, overlayProps)
+modal = renderInstance('form', dialog2.type, dialog2.props)
+confirmButton.props.onClick
+modal.props.footer.children[1].props.onClick()
+modal = renderInstance('form', dialog2.type, dialog2.props)
+assert.equal(modal.props.footer.children[0].props.disabled, true)
+assert.equal(modal.props.footer.children[1].props.disabled, true)
+assert.equal(modal.children[1].type, 'div')
+assert.equal(modal.children[1].props.role, 'status')
+assert.deepEqual(modal.children[1].children, ['正在删除…'])
+assert.equal(modal.children[2], null)
+await new Promise(resolve => setTimeout(resolve, 20))
+assert.equal(fetches.length, 1)
+assert.equal(fetches[0].url, 'http://127.0.0.1:64629/dsh-archived-session-delete/delete')
+assert.equal(fetches[0].init.method, 'POST')
+assert.equal(fetches[0].init.headers['content-type'], 'application/json')
+assert.equal(fetches[0].init.credentials, 'same-origin')
+assert.deepEqual(JSON.parse(fetches[0].init.body), { sessionId: SESSION_ID })
+assert.equal(reloads.length, 0, 'success must not reload the page')
+assert.equal(renderInstance('dialog', overlayRegistration.component, overlayProps), null, 'dialog closes on success')
+console.log('PASS confirm disables buttons, shows “正在删除…”, POSTs the session id, then closes without reloading')
+
+// Failure keeps the dialog open, restores buttons, and shows the Host error
+// inline as an alert instead of a native alert box.
+resetInstance('form')
+const item3 = renderInstance('menu', menuRegistration.component, { ...baseProps })
+item3.props.onSelect()
+let dialog3 = renderInstance('dialog', overlayRegistration.component, overlayProps)
+const originalFetch = sandbox.fetch
+sandbox.fetch = async () => ({ ok: false, status: 503, async text() { return JSON.stringify({ ok: false, error: '删除后端尚未加载：请重启 DSH。' }) } })
+modal = renderInstance('form', dialog3.type, dialog3.props)
+modal.props.footer.children[1].props.onClick()
+await new Promise(resolve => setTimeout(resolve, 20))
+modal = renderInstance('form', dialog3.type, dialog3.props)
+assert.equal(modal.props.footer.children[0].props.disabled, false)
+assert.equal(modal.props.footer.children[1].props.disabled, false)
+assert.equal(modal.children[1], null)
+assert.equal(modal.children[2].type, 'div')
+assert.equal(modal.children[2].props.role, 'alert')
+assert.deepEqual(modal.children[2].children, ['删除失败：删除后端尚未加载：请重启 DSH。'])
+assert.equal(reloads.length, 0)
+sandbox.fetch = originalFetch
+// Closing via Modal onClose dismisses the failed dialog.
+modal.props.onClose()
+assert.equal(renderInstance('dialog', overlayRegistration.component, overlayProps), null)
+console.log('PASS Host failure shown inline in official dialog; close/cancel dismisses it')
+console.log('ALL CLIENT VERIFICATIONS PASSED')

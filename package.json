@@ -1,0 +1,44 @@
+{
+  "name": "dsh-archived-session-delete",
+  "version": "1.0.0",
+  "description": "Delete archived DSH sessions together with their persisted logs, workspace records, and projection cache.",
+  "license": "MIT",
+  "author": "z3045694507-coder",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/z3045694507-coder/dsh-archived-session-delete.git"
+  },
+  "homepage": "https://github.com/z3045694507-coder/dsh-archived-session-delete#readme",
+  "bugs": {
+    "url": "https://github.com/z3045694507-coder/dsh-archived-session-delete/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "session-delete",
+    "archive"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-api-workspace-controller"
+      ]
+    }
+  }
+}

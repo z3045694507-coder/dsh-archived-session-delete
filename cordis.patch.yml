@@ -1,0 +1,4 @@
+# dsh-archived-session-delete: adds a destructive "delete archived session" action.
+- insert:
+    - id: dsh-archived-session-delete
+      name: dsh-archived-session-delete

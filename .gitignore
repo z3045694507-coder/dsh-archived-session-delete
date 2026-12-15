@@ -1,0 +1,15 @@
+# Local backups created by tools/patch-host-libs.mjs
+.host-backup/
+
+# Dependencies and logs
+node_modules/
+*.log
+npm-debug.log*
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local runtime diagnostics
+runtime-status.json
